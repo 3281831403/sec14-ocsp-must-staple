@@ -80,7 +80,7 @@ def parse_certificate(document):
         raise ValueError(ERROR)
     if set(document) != {"serial", "issuer", "must_staple", "request_nonce"}:
         raise ValueError(ERROR)
-    serial = _text(document["serial"], 40)
+    serial = _hex(document["serial"], 40)
     issuer = _domain(document["issuer"])
     if not isinstance(document["must_staple"], bool):
         raise ValueError(ERROR)
@@ -110,9 +110,9 @@ def parse_response(document):
         "reason",
     }:
         raise ValueError(ERROR)
-    if document["status"] == "":
+    if document["status"] not in STATUSES:
         raise ValueError(ERROR)
-    serial = _text(document["serial"], 40)
+    serial = _hex(document["serial"], 40)
     this_update = _count(document["this_update"], 0, 10**10)
     produced_at = _count(document["produced_at"], 0, 10**10)
     next_update = _count(document["next_update"], 0, 10**10)
@@ -142,6 +142,7 @@ def signature_value(response):
     material = "|".join(
         (
             "ocsp",
+            parsed["status"],
             parsed["serial"],
             str(parsed["this_update"]),
             str(parsed["produced_at"]),
@@ -161,11 +162,17 @@ def staple_verdict(certificate, response, now, responders):
     now = _count(now, 0, 10**10)
     if resp["signature"] != signature_value(response):
         raise ValueError(ERROR)
+    if resp["serial"] != cert["serial"]:
+        raise ValueError(ERROR)
+    if resp["responder"] not in [_domain(name) for name in responders]:
+        raise ValueError(ERROR)
     if resp["nonce"] != cert["request_nonce"]:
+        raise ValueError(ERROR)
+    if not resp["this_update"] <= resp["produced_at"] <= resp["next_update"]:
         raise ValueError(ERROR)
     if resp["next_update"] <= resp["this_update"]:
         raise ValueError(ERROR)
-    if not resp["this_update"] <= now <= resp["next_update"]:
+    if not resp["this_update"] <= now < resp["next_update"]:
         raise ValueError(ERROR)
     if now - resp["this_update"] > MAX_AGE:
         raise ValueError(ERROR)
@@ -177,7 +184,7 @@ def staple_verdict(certificate, response, now, responders):
     else:
         if resp["revocation_time"] != 0:
             raise ValueError(ERROR)
-    if resp["status"] == "unknown" and not cert["must_staple"]:
+    if resp["status"] == "unknown" and cert["must_staple"]:
         raise ValueError(ERROR)
     return {
         "state": resp["status"],
@@ -219,7 +226,11 @@ def run_staple(certificate, response, now, responders, seen=None, policy=DEFAULT
     try:
         if resp["signature"] != signature_value(response):
             raise ValueError(ERROR)
+        if resp["serial"] != cert["serial"]:
+            raise ValueError(ERROR)
         trusted = [_domain(name) for name in responders]
+        if resp["responder"] not in trusted:
+            raise ValueError(ERROR)
     except (ValueError, TypeError):
         return _reject("signature", "responder_signature")
     try:
@@ -229,9 +240,13 @@ def run_staple(certificate, response, now, responders, seen=None, policy=DEFAULT
         if seen is not None:
             if not isinstance(seen, set):
                 raise ValueError(ERROR)
+            if resp["nonce"] in seen:
+                raise ValueError(ERROR)
+        if not resp["this_update"] <= resp["produced_at"] <= resp["next_update"]:
+            raise ValueError(ERROR)
         if resp["next_update"] <= resp["this_update"]:
             raise ValueError(ERROR)
-        if not resp["this_update"] <= now <= resp["next_update"]:
+        if not resp["this_update"] <= now < resp["next_update"]:
             raise ValueError(ERROR)
         if now - resp["this_update"] > MAX_AGE:
             raise ValueError(ERROR)
@@ -246,7 +261,7 @@ def run_staple(certificate, response, now, responders, seen=None, policy=DEFAULT
         else:
             if resp["revocation_time"] != 0:
                 raise ValueError(ERROR)
-        if resp["status"] == "unknown" and not cert["must_staple"]:
+        if resp["status"] == "unknown" and cert["must_staple"]:
             raise ValueError(ERROR)
     except (ValueError, TypeError):
         return _reject("status", "revocation_state")
